@@ -37,6 +37,7 @@ Usage:
                                                   a GitHub repo URL                       → repos/<slug>/
                                                   a path instead of a slug prepares that folder (examples/react)
   frame styles                                    list each frame's styles
+  frame studio                                    the local web front: pick a source and a style, run and review each stage
   frame audio <video> [seg …]                     narration.md → audio/*.wav + audio/timings.json (Kokoro by default)
   frame stills <video> <seg> [--stills N | --at t1,t2] [--scene name]
                                                   review stills → <video>/review/<seg>/contact.png (default --stills 8)
@@ -215,6 +216,27 @@ paper_slug() {  # a slug from the arXiv title, or from the PDF file name
   kebab "$(basename "$url" | sed -E 's/\.[pP][dD][fF]$//')" 5
 }
 
+url_frame() {  # which frame a source belongs to
+  case "$1" in
+    https://github.com/* | http://github.com/* | https://www.github.com/*) echo git ;;
+    *) echo paper ;;
+  esac
+}
+
+url_slug() {  # url_slug <url> <frame>: the default slug
+  if [ "$2" = git ]; then echo "$1" | sed -E 's#^https?://(www\.)?github\.com/[^/]+/([^/#?]+).*#\2#; s#\.git$##' | tr 'A-Z_.' 'a-z--'
+  else paper_slug "$1"; fi
+}
+
+cmd_detect() {  # frame detect <url> [<slug>]: what `new` would do, as JSON (used by the studio)
+  local url="${1:-}" slug="${2:-}"
+  [ -n "$url" ] && is_source "$url" || die "usage: frame detect <url> [<slug>]"
+  local frame folder; frame="$(url_frame "$url")"
+  folder="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["folder"])' "$ROOT/frames/$frame/frame.json")"
+  [ -n "$slug" ] || slug="$(url_slug "$url" "$frame")"
+  python3 -c 'import json,sys,os; f,fo,s,u,r=sys.argv[1:]; print(json.dumps({"frame":f,"folder":fo,"slug":s,"source":u,"exists":os.path.isdir(os.path.join(r,fo,s))}))' "$frame" "$folder" "$slug" "$url" "$ROOT"
+}
+
 cmd_new() {
   local url="" slug="" style="" pages=() ref=() a
   while [ $# -gt 0 ]; do
@@ -228,11 +250,7 @@ cmd_new() {
   done
   [ -n "$url" ] || die "usage: frame new <url> [<slug>] [--style <name>] [--pages 1-N] [--ref <sha>]"
 
-  local frame
-  case "$url" in
-    https://github.com/* | http://github.com/* | https://www.github.com/*) frame=git ;;
-    *) frame=paper ;;
-  esac
+  local frame; frame="$(url_frame "$url")"
   local fconf="$ROOT/frames/$frame/frame.json"
   [ -f "$fconf" ] || die "frame $frame has no frames/$frame/frame.json"
 
@@ -251,8 +269,7 @@ cmd_new() {
   local dir name folder
   folder="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["folder"])' "$fconf")"
   if [ -z "$slug" ]; then
-    if [ "$frame" = git ]; then slug="$(echo "$url" | sed -E 's#^https?://(www\.)?github\.com/[^/]+/([^/#?]+).*#\2#; s#\.git$##' | tr 'A-Z_.' 'a-z--')"
-    else slug="$(paper_slug "$url")"; fi
+    slug="$(url_slug "$url" "$frame")"
     [ -n "$slug" ] || die "could not derive a slug from $url: give one (frame new <url> <slug>)"
   fi
   case "$slug" in
@@ -265,7 +282,7 @@ cmd_new() {
       dir="$ROOT/$folder/$slug" ;;
   esac
   name="${dir#$ROOT/}"
-  [ ! -d "$dir" ] || echo "${Y}$name exists${N}: preparing the source again"
+  if [ -d "$dir/repo" ] || [ -d "$dir/paper" ]; then echo "${Y}$name exists${N}: preparing the source again"; fi
   mkdir -p "$dir/prompts" "$dir/scenes"
 
   # prepare the source
@@ -367,6 +384,8 @@ cmd="${1:-}"
 case "$cmd" in
   doctor)   doctor ;;
   new)      cmd_new "$@" ;;
+  detect)   cmd_detect "$@" ;;
+  studio)   need_node_engine; exec node "$ROOT/app/server.mjs" "$@" ;;
   styles)   cmd_styles ;;
   audio)    cmd_audio "$@" ;;
   stills)   cmd_stills "$@" ;;

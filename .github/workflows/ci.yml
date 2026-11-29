@@ -24,6 +24,7 @@ jobs:
         run: |
           sh -n install.sh
           bash -n bin/frame
+          node --check app/server.mjs
           for f in engine/*.js engine/*.mjs engine/styles/*.js examples/*/scenes/*.js tests/*/scenes/*.js; do node --check "$f"; done
           python -m py_compile engine/audio.py engine/paper_prep.py engine/repo_prep.py
           for f in frames/*/frame.json; do python -m json.tool "$f" > /dev/null; done

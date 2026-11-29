@@ -23,6 +23,7 @@ examples/*/review/
 examples/*/render/
 examples/*/out/
 examples/*/render.log
+examples/*/.frame/
 
 # CI smoke test build output
 tests/*/review/

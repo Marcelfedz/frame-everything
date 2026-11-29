@@ -21,6 +21,8 @@ claude                            # then, in Claude Code:
 /frame https://github.com/<owner>/<repo> --style crew
 ```
 
+Or open the studio, a local web front that runs and reviews each stage: `bin/frame studio` (see `app/README.md`).
+
 Without Claude Code, follow `frames/<paper|git>/playbook.md` and run `bin/frame` by hand:
 
 ```sh
@@ -36,6 +38,7 @@ bin/frame styles                                # every frame's styles
 
 ```
 bin/frame        the CLI
+app/             the studio: a local web front over bin/frame and Claude Code
 engine/          shared render pipeline (runtime, render, assemble, audio) + each frame's kit and prep script
 frames/<name>/   frame.json (folder, voice, render defaults, styles, story arc) + playbook, producer, scene-author and style docs
 examples/        reference videos (source parts only): three papers, one repo per style
