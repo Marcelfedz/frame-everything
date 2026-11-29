@@ -1,0 +1,49 @@
+{
+  "repo": "jingyaogong/minimind",
+  "url": "https://github.com/jingyaogong/minimind",
+  "description": "🧠 两小时从 0 训出你的 64M 大模型。Train your own 64M LLM from scratch in 2 hours.",
+  "homepage": "https://jingyaogong.github.io/minimind",
+  "license": "Apache-2.0",
+  "stars": 72297,
+  "forks": 9456,
+  "watchers": 320,
+  "open_issues": 69,
+  "created": "2024-07-27T04:34:12Z",
+  "pushed": "2026-11-26T08:55:11Z",
+  "default_branch": "master",
+  "topics": [
+    "artificial-intelligence",
+    "large-language-model"
+  ],
+  "language": "Python",
+  "languages_bytes": {
+    "Python": 269414
+  },
+  "size_kb": 39574,
+  "archived": false,
+  "releases": [
+    {
+      "tag": "v2",
+      "name": "MiniMind Docs",
+      "published": "2025-10-21T14:37:05Z"
+    },
+    {
+      "tag": "minimind-v1",
+      "name": "ModelScope-MiniMind-V1",
+      "published": "2024-09-02T05:17:07Z"
+    }
+  ],
+  "commit": {
+    "sha": "96de8920ad12d888fb5c1c8ab4a42065f4c2ed98",
+    "date": "2026-11-26T08:55:11Z",
+    "message": "Merge pull request #960 from kustcl/fix/warmup-one-based-steps",
+    "url": "https://github.com/jingyaogong/minimind/tree/96de8920ad12d888fb5c1c8ab4a42065f4c2ed98"
+  },
+  "readme": "README.md",
+  "readmes": [
+    "README.md",
+    "README_en.md"
+  ],
+  "tracked_files": 49,
+  "checked": "2026-11-28"
+}

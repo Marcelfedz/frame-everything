@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Syntax
+        run: |
+          sh -n install.sh
+          bash -n bin/frame
+          for f in engine/*.js engine/*.mjs engine/styles/*.js examples/*/scenes/*.js tests/*/scenes/*.js; do node --check "$f"; done
+          python -m py_compile engine/audio.py engine/paper_prep.py engine/repo_prep.py
+          for f in frames/*/frame.json; do python -m json.tool "$f" > /dev/null; done
+          bin/frame styles
+
+      - name: Engine dependencies
+        working-directory: engine
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Smoke render, paper frame (TeX, desk, sheet, 3D, word cues in a real browser)
+        run: |
+          bin/frame stills tests/smoke smoke --stills 3
+          test -s tests/smoke/review/smoke/contact.png
+
+      - name: Smoke render, git frame (three.js, gitkit imports, WebGL on software GL)
+        run: |
+          bin/frame stills tests/smoke-git smoke --stills 3 --cpu
+          test -s tests/smoke-git/review/smoke/contact.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-stills
+          path: tests/*/review/
+          if-no-files-found: ignore

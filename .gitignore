@@ -1,0 +1,30 @@
+# dependencies and local environments
+node_modules
+.venv
+__pycache__/
+*.pyc
+.env
+.DS_Store
+
+# Kokoro weights (install.sh downloads them)
+models
+
+# your videos stay on your machine
+papers/*
+!papers/.gitkeep
+repos/*
+!repos/.gitkeep
+
+# build output of every example: the prepared paper or repo snapshot, audio, stills, renders
+examples/*/paper/
+examples/*/repo/
+examples/*/audio/
+examples/*/review/
+examples/*/render/
+examples/*/out/
+examples/*/render.log
+
+# CI smoke test build output
+tests/*/review/
+tests/*/render/
+tests/*/out/

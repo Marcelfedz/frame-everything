@@ -1,0 +1,27 @@
+{
+  "name": "paper",
+  "order": 1,
+  "title": "Paperframe",
+  "folder": "papers",
+  "source": "a research paper: an arXiv link, any PDF URL or a local PDF",
+  "prep": "engine/paper_prep.py",
+  "voice": "am_michael",
+  "render": {
+    "workers": 6,
+    "gpu": false
+  },
+  "styles": {
+    "folio": "the paper's real pages on a light desk, a highlighter that follows the voice, figures standing up in 3D"
+  },
+  "default_style": "folio",
+  "arc": [
+    "cover",
+    "context",
+    "gap",
+    "hypothesis",
+    "approach",
+    "findings",
+    "limits"
+  ],
+  "docs": "frames/paper/playbook.md"
+}

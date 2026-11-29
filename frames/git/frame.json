@@ -1,0 +1,29 @@
+{
+  "name": "git",
+  "order": 2,
+  "title": "Gitframe",
+  "folder": "repos",
+  "source": "a public GitHub repository URL",
+  "prep": "engine/repo_prep.py",
+  "voice": "af_heart",
+  "render": {
+    "workers": 3,
+    "gpu": true
+  },
+  "styles": {
+    "glass": "the repo's real files on lit glass in a dark studio, a reflective floor, a slow camera with depth of field",
+    "crew": "small clay agents without hands working on a cream set, soft light, a toy-like 3D world",
+    "blueprint": "engineering sheets on blue paper, pencil and orange revision marks, drawn as you watch",
+    "phosphor": "a warm-black terminal with amber phosphor glow and scanlines (a green tube is a variant)"
+  },
+  "default_style": "auto",
+  "arc": [
+    "hook",
+    "problem",
+    "idea",
+    "inside",
+    "use",
+    "verdict"
+  ],
+  "docs": "frames/git/playbook.md"
+}

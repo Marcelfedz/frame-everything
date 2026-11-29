@@ -1,0 +1,16 @@
+{
+  "name": "frame-everything-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Frame everything render engine: scenes are pure functions of time on a canvas (2D or three.js), captured with Playwright and encoded with ffmpeg",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "mathjax": "^3.2.2",
+    "playwright": "^1.63.0",
+    "three": "0.186.1"
+  }
+}

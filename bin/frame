@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# frame — turn a research paper or a public GitHub repository into a narrated, animated video.
+# Thin wrapper over engine/: paper_prep.py / repo_prep.py, audio.py, render.mjs, assemble.mjs.
+# Each kind of source is a frame (frames/<name>/frame.json): paper → papers/<slug>/, git → repos/<slug>/.
+# Works from any directory; <video> is a slug or a path to a video folder (examples/react).
+# Bash 3.2 compatible (the macOS system bash).
+
+set -euo pipefail
+
+# ── repo root (symlinks to this script resolve to the real repo) ──
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+ROOT="$(cd -P "$(dirname "$src")/.." && pwd)"
+ENGINE="$ROOT/engine"
+VENV_PY="$ROOT/.venv/bin/python"
+MODELS="$ROOT/models/kokoro"
+MODEL_URL="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+NODE_MIN=20      # Playwright 1.63 needs Node 20+
+PY_MIN_MINOR=10  # Python 3.10+
+
+if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; D=$'\033[2m'; N=$'\033[0m'; else B= G= R= Y= D= N=; fi
+
+die() { echo "${R}frame:${N} $*" >&2; exit 1; }
+
+usage() {
+  cat <<EOF
+${B}frame${N} — a research paper or a GitHub repo → narrated, animated video
+
+Usage:
+  frame doctor                                    check every dependency, say how to fix what's missing
+  frame new <url> [<slug>] [--style <name>]       create the video folder and prepare the source:
+            [--pages 1-N] [--ref <sha|tag|branch>]  a paper (arXiv link, PDF URL, local PDF) → papers/<slug>/
+                                                  a GitHub repo URL                       → repos/<slug>/
+                                                  a path instead of a slug prepares that folder (examples/react)
+  frame styles                                    list each frame's styles
+  frame audio <video> [seg …]                     narration.md → audio/*.wav + audio/timings.json (Kokoro by default)
+  frame stills <video> <seg> [--stills N | --at t1,t2] [--scene name]
+                                                  review stills → <video>/review/<seg>/contact.png (default --stills 8)
+  frame preview <video> <seg>                     live preview with audio and a scrubber, in your browser
+  frame render <video> [seg|all] [--workers N] [--gpu|--cpu]
+                                                  render segments → <video>/render/NN-seg.mp4 (default all)
+  frame assemble <video>                          join the segments → <video>/out/<slug>.mp4
+
+<video> is a slug (papers/<slug> or repos/<slug>) or a path to a video folder.
+--style: papers use folio; repos take glass, crew, blueprint, phosphor, or auto (the producer picks; default).
+Repos: the clone is data. Frame everything reads it and never runs its code.
+
+TTS: Kokoro runs locally (weights in models/kokoro/). ElevenLabs is optional: set ELEVENLABS_API_KEY and
+FRAME_TTS=elevenlabs (or a 'tts: elevenlabs' line in narration.md's header).
+EOF
+}
+
+# frame of a video folder: video.json, else a repo/ folder means git
+frame_of() {
+  local d="$1"
+  if [ -f "$d/video.json" ]; then
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("frame") or "")' "$d/video.json"
+  elif [ -d "$d/repo" ]; then echo git
+  else echo paper; fi
+}
+
+# <video> → absolute folder
+video_dir() {
+  local v="${1:-}"
+  [ -n "$v" ] || die "missing <video> (a slug under papers/ or repos/, or a path such as examples/react)"
+  case "$v" in
+    */* | .*)
+      if [ -d "$v" ]; then (cd "$v" && pwd)
+      elif [ -d "$ROOT/$v" ]; then (cd "$ROOT/$v" && pwd)
+      else die "no video folder at $v"; fi ;;
+    *)
+      if [ -d "$ROOT/papers/$v" ] && [ -d "$ROOT/repos/$v" ]; then die "both papers/$v and repos/$v exist: give the path"; fi
+      if [ -d "$ROOT/papers/$v" ]; then echo "$ROOT/papers/$v"
+      elif [ -d "$ROOT/repos/$v" ]; then echo "$ROOT/repos/$v"
+      else die "no video $v in papers/ or repos/ (create it with: frame new <url> $v)"; fi ;;
+  esac
+}
+
+need_node_engine() {
+  command -v node >/dev/null 2>&1 || die "node is not installed (run: frame doctor)"
+  [ -d "$ENGINE/node_modules/playwright" ] || die "engine dependencies missing: cd \"$ENGINE\" && npm install && npx playwright install chromium"
+}
+
+need_venv() {
+  [ -x "$VENV_PY" ] || die "no .venv at the repo root: run ./install.sh, or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+}
+
+# ── doctor ───────────────────────────────────────────────────────────────────
+doctor() {
+  local fails=0 soft=0 os
+  os="$(uname -s)"
+  ok()   { printf "  ${G}ok${N}    %s\n" "$1"; }
+  miss() { printf "  ${R}MISS${N}  %s\n        ${D}fix:${N} %s\n" "$1" "$2"; fails=$((fails + 1)); }
+  only() { printf "  ${Y}MISS${N}  %s\n        ${D}fix:${N} %s\n" "$1" "$2"; soft=$((soft + 1)); }   # needed by one frame only
+  note() { printf "  ${Y}note${N}  %s\n" "$1"; }
+  pkg() {  # install hint for a system package: pkg <brew-name> <apt-name>
+    if [ "$os" = Darwin ]; then echo "brew install $1"; else echo "sudo apt install $2   (or your distro's package)"; fi
+  }
+
+  local pre=""   # fix commands run from the repo root
+  [ "$(pwd -P)" = "$ROOT" ] || pre="cd \"$ROOT\" && "
+  echo "${B}frame doctor${N}  ${D}$ROOT${N}"
+
+  # node
+  if command -v node >/dev/null 2>&1; then
+    local nv nmaj; nv="$(node -v | sed 's/^v//')"; nmaj="${nv%%.*}"
+    if [ "$nmaj" -ge "$NODE_MIN" ] 2>/dev/null; then ok "node $nv (≥ $NODE_MIN)"
+    else miss "node $nv is too old (Playwright needs ≥ $NODE_MIN)" "$(pkg node nodejs), or https://nodejs.org"; fi
+  else miss "node (≥ $NODE_MIN) not found" "$(pkg node nodejs), or https://nodejs.org"; fi
+  command -v npm >/dev/null 2>&1 || miss "npm not found" "it ships with node: $(pkg node npm)"
+
+  # python
+  if command -v python3 >/dev/null 2>&1; then
+    local pv; pv="$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
+    if python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, $PY_MIN_MINOR) else 1)"; then ok "python3 $pv (≥ 3.$PY_MIN_MINOR)"
+    else miss "python3 $pv is too old (need ≥ 3.$PY_MIN_MINOR)" "$(pkg python@3.12 python3), or https://www.python.org"; fi
+  else miss "python3 (≥ 3.$PY_MIN_MINOR) not found" "$(pkg python@3.12 python3)"; fi
+
+  # ffmpeg
+  if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+    ok "ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}') + ffprobe"
+  else miss "ffmpeg / ffprobe not found" "$(pkg ffmpeg ffmpeg)"; fi
+
+  # papers: poppler
+  local p missing_p=""
+  for p in pdftoppm pdftotext pdfinfo; do command -v "$p" >/dev/null 2>&1 || missing_p="$missing_p $p"; done
+  if [ -z "$missing_p" ]; then ok "poppler: pdftoppm, pdftotext, pdfinfo (papers)"
+  else only "poppler tools missing:$missing_p (papers only)" "$(pkg poppler poppler-utils)"; fi
+
+  # repos: git + an authenticated gh
+  command -v git >/dev/null 2>&1 && ok "git" || only "git not found (repos only)" "$(pkg git git)"
+  if command -v gh >/dev/null 2>&1; then
+    if gh auth status >/dev/null 2>&1; then ok "gh, signed in (repos: GitHub metadata)"
+    else only "gh is installed but not signed in (repos only)" "gh auth login"; fi
+  else only "gh CLI not found (repos only: GitHub metadata)" "$(pkg gh gh), then gh auth login"; fi
+
+  # engine/node_modules
+  local deps_ok=1 d
+  for d in playwright mathjax three; do [ -d "$ENGINE/node_modules/$d" ] || deps_ok=0; done
+  if [ "$deps_ok" = 1 ]; then ok "engine/node_modules (playwright, mathjax, three)"
+  else miss "engine/node_modules incomplete (playwright, mathjax, three)" "${pre}cd engine && npm install"; fi
+
+  # Playwright Chromium: launch it for real (the headless shell is what render.mjs uses)
+  if [ -d "$ENGINE/node_modules/playwright" ] && command -v node >/dev/null 2>&1; then
+    local out
+    if out="$(cd "$ENGINE" && node --input-type=module -e "
+      import { chromium } from 'playwright';
+      const b = await chromium.launch({ timeout: 30000 }); const v = b.version(); await b.close(); console.log(v);
+    " 2>&1)"; then ok "Playwright Chromium $(echo "$out" | tail -1)"
+    else
+      local fix="${pre}cd engine && npx playwright install chromium"
+      [ "$os" = Linux ] && fix="${pre}cd engine && npx playwright install --with-deps chromium"
+      local why
+      if echo "$out" | grep -q "Executable doesn't exist"; then why="not installed for this Playwright version"
+      else why="does not launch: $(echo "$out" | grep -m1 -E 'rror' | cut -c1-100)"; fi
+      miss "Playwright Chromium $why" "$fix"
+    fi
+  else miss "Playwright Chromium (needs engine/node_modules first)" "${pre}cd engine && npm install && npx playwright install chromium"; fi
+
+  # .venv + kokoro_onnx
+  if [ -x "$VENV_PY" ]; then
+    local vv; vv="$("$VENV_PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || echo '?')"
+    if "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info >= (3, $PY_MIN_MINOR) else 1)" 2>/dev/null; then
+      if "$VENV_PY" -c "import kokoro_onnx, soundfile, numpy" >/dev/null 2>&1; then
+        # espeak-ng (Kokoro's phonemizer) keeps its data path in a fixed-size buffer: a long install path fails at synthesis time
+        local plen; plen="$("$VENV_PY" -c 'import espeakng_loader as e; print(len(e.get_data_path()))' 2>/dev/null || echo 0)"
+        if [ "$plen" -lt 150 ]; then ok ".venv python $vv with kokoro_onnx, soundfile, numpy"
+        else miss "install path too long for espeak-ng (its data path is $plen characters; the limit is about 150)" "move the repo to a shorter path, e.g. ~/frame-everything, and run ./install.sh there"; fi
+      else miss ".venv python $vv lacks kokoro_onnx / soundfile / numpy" "${pre}.venv/bin/pip install -r requirements.txt   (with uv: uv pip install -p .venv -r requirements.txt)"; fi
+    else miss ".venv python $vv is too old (need ≥ 3.$PY_MIN_MINOR)" "${pre}rm -rf .venv && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"; fi
+  else miss ".venv not found at the repo root" "${pre}python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   (with uv: uv venv .venv && uv pip install -p .venv -r requirements.txt)"; fi
+
+  # Kokoro weights (sizes as published in the kokoro-onnx release model-files-v1.0)
+  local f want size
+  for f in kokoro-v1.0.onnx:325532387 voices-v1.0.bin:28214398; do
+    want="${f##*:}"; f="${f%%:*}"
+    if [ -f "$MODELS/$f" ]; then
+      size="$(wc -c < "$MODELS/$f" | tr -d ' ')"
+      if [ "$size" = "$want" ]; then ok "models/kokoro/$f ($((size / 1000000)) MB)"
+      else miss "models/kokoro/$f has $size bytes, expected $want (partial download?)" "${pre}curl -L --fail -o models/kokoro/$f $MODEL_URL/$f"; fi
+    else miss "models/kokoro/$f not found" "${pre}mkdir -p models/kokoro && curl -L --fail -o models/kokoro/$f $MODEL_URL/$f"; fi
+  done
+
+  # optional
+  if [ -n "${ELEVENLABS_API_KEY:-}" ] || grep -qs '^ELEVENLABS_API_KEY=.' "$ROOT/.env"; then note "ElevenLabs key found (optional engine; Kokoro stays the default unless FRAME_TTS=elevenlabs)"; fi
+
+  echo
+  if [ "$fails" -eq 0 ] && [ "$soft" -eq 0 ]; then echo "${G}All set.${N} Next: frame new <arxiv-or-github-url>, or rebuild a reference video (examples/)."; return 0
+  elif [ "$fails" -eq 0 ]; then echo "${Y}Ready, with $soft item(s) one frame needs${N} (see above)."; return 0
+  else echo "${R}$fails missing.${N} ./install.sh fixes most of these in one go."; return 1; fi
+}
+
+# ── new ──────────────────────────────────────────────────────────────────────
+is_source() {   # does this argument look like a URL or a local PDF?
+  case "$1" in http://* | https://*) return 0 ;; esac
+  case "$1" in *.pdf | *.PDF) [ -f "$1" ] && return 0 ;; esac
+  return 1
+}
+
+kebab() { python3 -c 'import re,sys; w=re.sub(r"[^a-z0-9]+","-",sys.argv[1].lower()).strip("-").split("-"); print("-".join(w[:int(sys.argv[2])]))' "$1" "$2"; }
+
+paper_slug() {  # a slug from the arXiv title, or from the PDF file name
+  local url="$1" id title
+  id="$(echo "$url" | sed -nE 's#.*arxiv\.org/(abs|pdf)/([0-9]{4}\.[0-9]{4,5}).*#\2#p')"
+  if [ -n "$id" ]; then
+    title="$(curl -fsSL --max-time 20 "https://export.arxiv.org/api/query?id_list=$id" 2>/dev/null \
+      | python3 -c 'import re,sys; t=re.findall(r"<title>(.*?)</title>", sys.stdin.read(), re.S); print(t[1].split(":")[0] if len(t)>1 else "")' 2>/dev/null || true)"
+    if [ -n "$title" ]; then kebab "$title" 5; return; fi
+    echo "arxiv-$(echo "$id" | tr . -)"; return
+  fi
+  kebab "$(basename "$url" | sed -E 's/\.[pP][dD][fF]$//')" 5
+}
+
+cmd_new() {
+  local url="" slug="" style="" pages=() ref=() a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --style) [ -n "${2:-}" ] || die "--style needs a name (frame styles lists them)"; style="$2"; shift 2 ;;
+      --pages) [ -n "${2:-}" ] || die "--pages needs a range like 1-12"; echo "$2" | grep -Eq '^[0-9]+-[0-9]+$' || die "--pages takes a range like 1-12"; pages=(--pages "$2"); shift 2 ;;
+      --ref) [ -n "${2:-}" ] || die "--ref needs a commit, tag or branch"; ref=(--ref "$2"); shift 2 ;;
+      --*) die "unknown option $1 (frame help)" ;;
+      *) if [ -z "$url" ] && is_source "$1"; then url="$1"; elif [ -z "$slug" ]; then slug="$1"; else die "unexpected argument $1"; fi; shift ;;
+    esac
+  done
+  [ -n "$url" ] || die "usage: frame new <url> [<slug>] [--style <name>] [--pages 1-N] [--ref <sha>]"
+
+  local frame
+  case "$url" in
+    https://github.com/* | http://github.com/* | https://www.github.com/*) frame=git ;;
+    *) frame=paper ;;
+  esac
+  local fconf="$ROOT/frames/$frame/frame.json"
+  [ -f "$fconf" ] || die "frame $frame has no frames/$frame/frame.json"
+
+  # style: must be one of the frame's styles (or auto where the frame allows it)
+  local styles default_style
+  styles="$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["styles"]))' "$fconf")"
+  default_style="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("default_style",""))' "$fconf")"
+  [ -n "$style" ] || style="$default_style"
+  local hint=""; [ "$default_style" = auto ] && hint=", or auto"
+  case " $styles auto " in *" $style "*) ;; *) die "no style \"$style\" for ${frame} videos (styles: $styles$hint)" ;; esac
+  [ "$style" != auto ] || [ "$default_style" = auto ] || die "$frame videos have no auto style (styles: $styles)"
+  [ "$frame" = paper ] || [ ${#pages[@]} -eq 0 ] || die "--pages is for papers"
+  [ "$frame" = git ] || [ ${#ref[@]} -eq 0 ] || die "--ref is for repos"
+
+  # slug and folder
+  local dir name folder
+  folder="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["folder"])' "$fconf")"
+  if [ -z "$slug" ]; then
+    if [ "$frame" = git ]; then slug="$(echo "$url" | sed -E 's#^https?://(www\.)?github\.com/[^/]+/([^/#?]+).*#\2#; s#\.git$##' | tr 'A-Z_.' 'a-z--')"
+    else slug="$(paper_slug "$url")"; fi
+    [ -n "$slug" ] || die "could not derive a slug from $url: give one (frame new <url> <slug>)"
+  fi
+  case "$slug" in
+    */*)   # a path instead of a slug (e.g. examples/react): prepare that folder
+      case "$slug" in /*) dir="$slug" ;; *) if [ -d "$slug" ]; then dir="$(cd "$slug" && pwd)"; else dir="$ROOT/$slug"; fi ;; esac ;;
+    *)
+      echo "$slug" | grep -Eq '^[a-z0-9][a-z0-9-]*$' || die "slug must be lowercase letters, digits and dashes (e.g. attention-is-all-you-need)"
+      local other; [ "$frame" = git ] && other=papers || other=repos
+      [ ! -d "$ROOT/$other/$slug" ] || die "$other/$slug already exists: pick another slug so <video> stays unambiguous"
+      dir="$ROOT/$folder/$slug" ;;
+  esac
+  name="${dir#$ROOT/}"
+  [ ! -d "$dir" ] || echo "${Y}$name exists${N}: preparing the source again"
+  mkdir -p "$dir/prompts" "$dir/scenes"
+
+  # prepare the source
+  if [ "$frame" = paper ]; then
+    for a in pdftoppm pdftotext pdfinfo; do command -v "$a" >/dev/null 2>&1 || die "$a not found: install poppler (frame doctor says how)"; done
+    local py=python3; [ -x "$VENV_PY" ] && py="$VENV_PY"
+    "$py" "$ENGINE/paper_prep.py" "$dir" "$url" ${pages[@]+"${pages[@]}"}
+  else
+    command -v gh >/dev/null 2>&1 || die "gh not found: repos need an authenticated GitHub CLI (frame doctor says how)"
+    python3 "$ENGINE/repo_prep.py" "$dir" "$url" ${ref[@]+"${ref[@]}"}
+    # an example that pins its metadata (stars, dates as the narration states them) keeps it over today's numbers
+    if [ -f "$dir/meta.pinned.json" ]; then cp "$dir/meta.pinned.json" "$dir/repo/meta.json"; echo "repo/meta.json: kept the pinned snapshot (meta.pinned.json)"; fi
+  fi
+
+  # video.json: which frame, which style, where from
+  python3 - "$dir/video.json" "$frame" "${dir##*/}" "$url" "$style" <<'PY'
+import json, sys, datetime, os
+path, frame, slug, source, style = sys.argv[1:]
+v = json.load(open(path)) if os.path.exists(path) else {"created": datetime.date.today().isoformat()}
+v.update({"frame": frame, "slug": slug, "source": source, "style": style})
+json.dump(v, open(path, "w"), indent=2); open(path, "a").write("\n")
+PY
+
+  local what
+  if [ "$frame" = paper ]; then what="paper/       source.pdf, page-NN.png, words.json, text-NN.txt (read these to write the briefing)"
+  else what="repo/        meta.json, README.md, tree.txt, files.json, src/ (pinned shallow clone: data only, never run)"; fi
+  cat <<EOF
+
+${G}$name/${N} is ready (frame: $frame, style: $style):
+  $what
+  prompts/ scenes/   for the segment prompts and scene files
+  video.json   frame, style and source
+Next: follow frames/$frame/playbook.md (briefing.md and narration.md), then  frame audio $name
+EOF
+}
+
+cmd_styles() {
+  python3 - "$ROOT/frames" <<'PY'
+import json, sys, pathlib
+for f in sorted(pathlib.Path(sys.argv[1]).glob("*/frame.json"), key=lambda f: json.loads(f.read_text()).get("order", 99)):
+    c = json.loads(f.read_text())
+    d = c.get("default_style")
+    print(f"{c['title']} ({c['name']}): {c['source']}  →  {c['folder']}/<slug>")
+    for k, v in c["styles"].items():
+        print(f"  {k:<10} {v}")
+    if d == "auto":
+        print(f"  {'auto':<10} the producer picks the style that fits the repo (default)")
+    print()
+PY
+}
+
+# ── commands ─────────────────────────────────────────────────────────────────
+cmd_audio() {
+  local dir; dir="$(video_dir "${1:-}")"; shift || true
+  need_venv
+  [ -f "$dir/narration.md" ] || die "no narration.md in ${dir#$ROOT/}"
+  "$VENV_PY" "$ENGINE/audio.py" "$dir" "$@"
+}
+
+cmd_stills() {
+  local dir seg; dir="$(video_dir "${1:-}")"; seg="${2:-}"
+  [ -n "$seg" ] || die "usage: frame stills <video> <seg> [--stills N | --at t1,t2]"
+  shift 2
+  need_node_engine
+  local has=0 a
+  for a in "$@"; do case "$a" in --stills | --at) has=1 ;; esac; done
+  [ "$has" = 1 ] || set -- "$@" --stills 8
+  (cd "$ROOT" && node "$ENGINE/render.mjs" "$dir" "$seg" "$@")
+}
+
+cmd_preview() {
+  local dir seg; dir="$(video_dir "${1:-}")"; seg="${2:-}"
+  [ -n "$seg" ] || die "usage: frame preview <video> <seg>"
+  shift 2
+  need_node_engine
+  echo "${D}open the URL below; Ctrl-C to stop${N}"
+  (cd "$ROOT" && node "$ENGINE/render.mjs" "$dir" "$seg" --serve "$@")
+}
+
+cmd_render() {
+  local dir seg; dir="$(video_dir "${1:-}")"; shift || true
+  seg=all
+  if [ $# -gt 0 ]; then case "$1" in --*) ;; *) seg="$1"; shift ;; esac; fi
+  local a
+  for a in "$@"; do case "$a" in --stills | --at | --serve | --scene) die "render makes video; for stills use: frame stills" ;; esac; done
+  need_node_engine
+  command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg not found (frame doctor says how to install it)"
+  (cd "$ROOT" && node "$ENGINE/render.mjs" "$dir" "$seg" "$@")
+}
+
+cmd_assemble() {
+  local dir; dir="$(video_dir "${1:-}")"
+  command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg not found (frame doctor says how to install it)"
+  (cd "$ROOT" && node "$ENGINE/assemble.mjs" "$dir")
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  doctor)   doctor ;;
+  new)      cmd_new "$@" ;;
+  styles)   cmd_styles ;;
+  audio)    cmd_audio "$@" ;;
+  stills)   cmd_stills "$@" ;;
+  preview)  cmd_preview "$@" ;;
+  render)   cmd_render "$@" ;;
+  assemble) cmd_assemble "$@" ;;
+  -h | --help | help | "") usage ;;
+  *) echo "${R}unknown command:${N} $cmd" >&2; usage >&2; exit 1 ;;
+esac
