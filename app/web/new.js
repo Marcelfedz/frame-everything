@@ -137,7 +137,7 @@ export function newVideo(root) {
       ? (st.lite
         ? 'A full paper video measured about 2.3M tokens across five agents. Lite is well under half of that.'
         : 'A full paper video measured about 2.3M tokens across five agents. Lite is well under half of that. It all runs on your Claude Code login.')
-      : 'A full paper video measured about 2.3M tokens across five agents. Repository videos are not measured yet; expect the same order. It all runs on your Claude Code login.';
+      : 'A repository video came to about 1.5–1.8M tokens on the first ones made (one producer, three scene authors). It all runs on your Claude Code login.';
   }
 
   const slugInput = h('input', { class: 'input mono', id: 'slug', name: 'slug', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'slug-note' });

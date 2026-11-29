@@ -25,7 +25,7 @@ You are the **coordinator**. The procedure is the playbook of the frame you pick
 
 ## Cost, said up front
 
-A full paper video measured about 2.3M tokens across five agents (one producer and four scene authors, 8 segments). Lite runs one producer and one author on 4 segments; it has not been measured, and the estimate is well under half of a full run. A repo video runs one producer and three scene authors on 6 segments; it has not been measured either, so expect the same order as a full paper video. On a Pro plan, suggest `--lite` for papers: a full run can hit the usage limit midway. Every stage writes to disk, so an interrupted run resumes where it stopped (see Resume).
+A full paper video measured about 2.3M tokens across five agents (one producer and four scene authors, 8 segments). Lite runs one producer and one author on 4 segments; it has not been measured, and the estimate is well under half of a full run. A repo video runs one producer and three scene authors on 6 segments; the first ones came to about 1.5–1.8M tokens (around 290k for the producer, 400–500k per author). On a Pro plan, suggest `--lite` for papers: a full run can hit the usage limit midway. Every stage writes to disk, so an interrupted run resumes where it stopped (see Resume).
 
 Before starting the producer, tell the user in two lines: the source, the frame, the style (or `auto`), the mode, the cost figure above, and the rights decision. Then continue without waiting, unless the rights decision needs their input.
 
