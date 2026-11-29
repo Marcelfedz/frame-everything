@@ -17,6 +17,7 @@ Debian/Ubuntu: apt install poppler-utils). The PDF is treated as data: only popp
 Standard library only, so any python3 ≥ 3.8 runs it.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -90,7 +91,7 @@ def main():
                              check=True, capture_output=True, text=True).stdout
         (out / f'text-{n:02d}.txt').write_text(txt)
 
-    print(f'{out}: pages {first}-{last} at {dpi} dpi, {sum(len(p["words"]) for p in pages)} words')
+    print(f'{os.path.relpath(out)}: pages {first}-{last} at {dpi} dpi, {sum(len(p["words"]) for p in pages)} words')
 
 
 if __name__ == '__main__':
