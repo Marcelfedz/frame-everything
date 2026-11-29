@@ -79,7 +79,9 @@ const nn = (n) => String(n).padStart(2, '0');
 function stagesOf(dir, frame, slug) {
   const segs = segmentsOf(dir);
   const hasSource = exists(path.join(dir, frame === 'git' ? 'repo' : 'paper'));
-  const script = exists(path.join(dir, 'briefing.md')) && exists(path.join(dir, 'narration.md')) && exists(path.join(dir, 'audio', 'timings.json'));
+  // examples ship their briefing, narration, prompts and scenes; their audio is rebuilt by the Render stage
+  const shipped = path.basename(path.dirname(dir)) === 'examples';
+  const script = exists(path.join(dir, 'briefing.md')) && exists(path.join(dir, 'narration.md')) && (shipped || exists(path.join(dir, 'audio', 'timings.json')));
   const sceneFiles = segs.map((s) => path.join(dir, 'scenes', `${nn(s.n)}-${s.name}.js`));
   const scenesWritten = sceneFiles.filter(exists).length;
   const scenes = script && segs.length > 0 && scenesWritten === segs.length;
@@ -93,7 +95,7 @@ function stagesOf(dir, frame, slug) {
     { id: 'source', label: 'Source', status: st(hasSource, true), detail: frame === 'git' ? 'pinned snapshot of the repository' : 'pages, word boxes and text of the paper' },
     { id: 'script', label: 'Script and voice', status: st(script, hasSource), detail: 'briefing, narration, audio with word timings, prompts' },
     { id: 'scenes', label: 'Scenes', status: st(scenes, script), detail: `${scenesWritten} of ${segs.length || '?'} segments written and reviewed`, written: scenesWritten, total: segs.length },
-    { id: 'render', label: 'Render', status: st(video, scenes), detail: `${rendered} of ${segs.length || '?'} segments rendered`, rendered },
+    { id: 'render', label: 'Render', status: st(video, scenes && hasSource), detail: `${rendered} of ${segs.length || '?'} segments rendered`, rendered },
     { id: 'credits', label: 'Credits', status: st(credits, video), detail: 'publish notes: title, description, credit line, chapters' },
   ];
 }
@@ -327,12 +329,16 @@ function startStage(folder, slug, stage, body = {}) {
     runCommands(job, [[FRAME_BIN, 'new', v.source, relDir, '--style', v.style || 'auto']]);
     return [202, job.meta];
   }
+  if (folder === 'examples' && ['script', 'scenes', 'credits', 'all', 'feedback'].includes(stage)) {
+    return [400, { error: 'Examples ship their script and scenes. Prepare the source, then render: the voice is recorded first if it is missing.' }];
+  }
   if (stage === 'render') {
     if (renderLock) return [409, { error: 'another video is rendering; one render at a time' }];
     const job = newJob(dir, { folder, slug }, stage, 'command', 'Render and assemble');
     renderLock = job.meta.id;
     const workers = body.workers ? ['--workers', String(+body.workers)] : [];
-    runCommands(job, [[FRAME_BIN, 'render', relDir, 'all', ...workers], [FRAME_BIN, 'assemble', relDir]]);
+    const voice = exists(path.join(dir, 'audio', 'timings.json')) ? [] : [[FRAME_BIN, 'audio', relDir]];   // examples: record the voice first
+    runCommands(job, [...voice, [FRAME_BIN, 'render', relDir, 'all', ...workers], [FRAME_BIN, 'assemble', relDir]]);
     return [202, job.meta];
   }
   if (stage === 'stills') {
